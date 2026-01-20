@@ -3,6 +3,7 @@
  * Standalone review server
  *
  * Serves the review web UI and provides APIs for loading local transcripts.
+ * OpenAPI spec available at /openapi.json
  *
  * Usage:
  *   bun run packages/review/src/standalone.ts
@@ -10,11 +11,11 @@
  *   bun run packages/review/src/standalone.ts --claude ~/.claude/projects
  */
 
-import { Hono } from "hono";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import { serveStatic } from "hono/bun";
 import { cors } from "hono/cors";
-import { readFile, stat } from "fs/promises";
-import { join, basename, dirname } from "path";
+import { readFile, stat, realpath } from "fs/promises";
+import { join, basename, dirname, resolve, relative, isAbsolute } from "path";
 import { parseArgs } from "util";
 
 import {
@@ -26,8 +27,22 @@ import {
   type UnifiedTranscript
 } from "@agentwatch/parsing";
 
-import { redactTranscript, prepareTranscript, type RedactionConfig } from "./redaction";
-import { buildRiskSummary } from "./risk";
+import { redactTranscript, prepareTranscript, type RedactionConfig } from "./redaction.js";
+import { buildRiskSummary } from "./risk.js";
+import {
+  ErrorResponseSchema,
+  HealthResponseSchema,
+  TranscriptsListResponseSchema,
+  TranscriptEntriesResponseSchema,
+  TranscriptByPathRequestSchema,
+  TranscriptByPathResponseSchema,
+  PrepareRequestSchema,
+  PrepareResponseSchema,
+  RedactRequestSchema,
+  RedactResponseSchema,
+  RiskRequestSchema,
+  RiskResponseSchema
+} from "./api-schemas.js";
 
 // Parse CLI arguments
 const { values: args } = parseArgs({
@@ -37,6 +52,9 @@ const { values: args } = parseArgs({
     claude: { type: "string", default: "~/.claude/projects" },
     codex: { type: "string", default: "~/.codex/sessions" },
     gemini: { type: "string", default: "~/.gemini/tmp" },
+    cors: { type: "string" },
+    "cors-any": { type: "boolean" },
+    "allow-any-path": { type: "boolean" },
     help: { type: "boolean", short: "h" }
   },
   allowPositionals: false
@@ -54,6 +72,9 @@ Options:
   --claude <path>       Claude transcripts directory (default: ~/.claude/projects)
   --codex <path>        Codex transcripts directory (default: ~/.codex/sessions)
   --gemini <path>       Gemini transcripts directory (default: ~/.gemini/tmp)
+  --cors <origins>      Comma-separated CORS allowlist origins
+  --cors-any            Allow any origin via CORS (unsafe)
+  --allow-any-path      Allow reading any local path (unsafe)
   -h, --help            Show this help message
 
 Examples:
@@ -70,6 +91,15 @@ const AGENT_PATHS: Record<string, string> = {
   codex: args.codex ?? "~/.codex/sessions",
   gemini: args.gemini ?? "~/.gemini/tmp"
 };
+const ALLOW_ANY_PATH = Boolean(args["allow-any-path"]);
+const CORS_ANY = Boolean(args["cors-any"]);
+const CORS_ORIGINS =
+  typeof args.cors === "string"
+    ? args.cors
+        .split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean)
+    : [];
 
 // Expand ~ to home directory
 function expandHome(path: string): string {
@@ -79,43 +109,242 @@ function expandHome(path: string): string {
   return path;
 }
 
-// Create app
-const app = new Hono();
+const AGENT_ROOTS: Record<string, string> = Object.fromEntries(
+  Object.entries(AGENT_PATHS).map(([agent, path]) => [
+    agent,
+    resolve(expandHome(path))
+  ])
+);
 
-// Enable CORS for development
-app.use("*", cors());
+function isPathWithin(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
 
-// API Routes
-app.get("/api/health", (c) => c.json({ ok: true, service: "review-standalone" }));
+async function resolveAllowedPath(filePath: string): Promise<string> {
+  const expanded = expandHome(filePath);
+  const resolved = resolve(expanded);
+  if (ALLOW_ANY_PATH) return resolved;
 
-// List all transcripts
-app.get("/api/transcripts", async (c) => {
-  try {
-    const expandedPaths: Record<string, string> = {};
-    for (const [agent, path] of Object.entries(AGENT_PATHS)) {
-      expandedPaths[agent] = expandHome(path);
+  const targetPath = await realpath(resolved).catch(() => resolved);
+  const roots = Object.values(AGENT_ROOTS).filter(Boolean);
+  for (const root of roots) {
+    const rootPath = await realpath(root).catch(() => root);
+    if (isPathWithin(rootPath, targetPath)) {
+      return resolved;
     }
+  }
 
-    const { transcripts, stats } = await scanAllTranscripts(expandedPaths);
+  throw new Error("path_not_allowed");
+}
 
-    // Sort by modification time (newest first)
+// Create app with OpenAPI support
+const app = new OpenAPIHono();
+
+// Enable CORS only when explicitly configured
+if (CORS_ANY) {
+  app.use("*", cors());
+} else if (CORS_ORIGINS.length > 0) {
+  const allowed = new Set(CORS_ORIGINS);
+  app.use(
+    "*",
+    cors({
+      origin: (origin) => {
+        if (!origin) return "";
+        return allowed.has(origin) ? origin : "";
+      }
+    })
+  );
+}
+
+// ============================================================================
+// Route Definitions
+// ============================================================================
+
+const healthRoute = createRoute({
+  method: "get",
+  path: "/api/health",
+  tags: ["Health"],
+  summary: "Health check",
+  responses: {
+    200: {
+      description: "Server is healthy",
+      content: { "application/json": { schema: HealthResponseSchema } }
+    }
+  }
+});
+
+const transcriptsListRoute = createRoute({
+  method: "get",
+  path: "/api/transcripts",
+  tags: ["Transcripts"],
+  summary: "List all transcripts",
+  description: "Scans configured directories and returns all discovered transcripts sorted by modification time",
+  responses: {
+    200: {
+      description: "List of transcripts",
+      content: { "application/json": { schema: TranscriptsListResponseSchema } }
+    },
+    500: {
+      description: "Server error",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    }
+  }
+});
+
+const transcriptByPathRoute = createRoute({
+  method: "post",
+  path: "/api/transcripts/by-path",
+  tags: ["Transcripts"],
+  summary: "Get transcript by path",
+  description: "Load a transcript from an arbitrary file path (subject to path restrictions)",
+  request: {
+    body: {
+      content: { "application/json": { schema: TranscriptByPathRequestSchema } }
+    }
+  },
+  responses: {
+    200: {
+      description: "Transcript entries",
+      content: { "application/json": { schema: TranscriptByPathResponseSchema } }
+    },
+    400: {
+      description: "Invalid request",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    },
+    403: {
+      description: "Path not allowed",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    },
+    500: {
+      description: "Server error",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    }
+  }
+});
+
+const prepareRoute = createRoute({
+  method: "post",
+  path: "/api/review/prepare",
+  tags: ["Review"],
+  summary: "Prepare transcript for review",
+  description: "Generates a side-by-side preview of original vs redacted content with field analysis",
+  request: {
+    body: {
+      content: { "application/json": { schema: PrepareRequestSchema } }
+    }
+  },
+  responses: {
+    200: {
+      description: "Preparation result with previews",
+      content: { "application/json": { schema: PrepareResponseSchema } }
+    },
+    400: {
+      description: "Invalid request",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    },
+    403: {
+      description: "Path not allowed",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    },
+    500: {
+      description: "Server error",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    }
+  }
+});
+
+const redactRoute = createRoute({
+  method: "post",
+  path: "/api/review/redact",
+  tags: ["Review"],
+  summary: "Redact transcript",
+  description: "Performs full redaction and returns the redacted content with a detailed report",
+  request: {
+    body: {
+      content: { "application/json": { schema: RedactRequestSchema } }
+    }
+  },
+  responses: {
+    200: {
+      description: "Redacted content and report",
+      content: { "application/json": { schema: RedactResponseSchema } }
+    },
+    400: {
+      description: "Invalid request",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    },
+    403: {
+      description: "Path not allowed",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    },
+    500: {
+      description: "Server error",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    }
+  }
+});
+
+const riskRoute = createRoute({
+  method: "post",
+  path: "/api/review/risk",
+  tags: ["Review"],
+  summary: "Analyze transcript risk",
+  description: "Evaluates the risk level of a transcript based on detected sensitive patterns",
+  request: {
+    body: {
+      content: { "application/json": { schema: RiskRequestSchema } }
+    }
+  },
+  responses: {
+    200: {
+      description: "Risk analysis result",
+      content: { "application/json": { schema: RiskResponseSchema } }
+    },
+    400: {
+      description: "Invalid request",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    },
+    403: {
+      description: "Path not allowed",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    },
+    500: {
+      description: "Server error",
+      content: { "application/json": { schema: ErrorResponseSchema } }
+    }
+  }
+});
+
+// ============================================================================
+// Route Handlers
+// ============================================================================
+
+app.openapi(healthRoute, (c) => {
+  return c.json({ ok: true as const, service: "review-standalone" }, 200);
+});
+
+app.openapi(transcriptsListRoute, async (c) => {
+  try {
+    const { transcripts, stats } = await scanAllTranscripts(AGENT_ROOTS);
     transcripts.sort((a, b) => b.modifiedAt - a.modifiedAt);
 
     return c.json({
-      ok: true,
+      ok: true as const,
       transcripts,
       stats,
       paths: AGENT_PATHS
-    });
+    }, 200);
   } catch (error) {
     return c.json({
-      ok: false,
+      ok: false as const,
       error: error instanceof Error ? error.message : String(error)
     }, 500);
   }
 });
 
-// Get transcript entries
+// Note: transcriptEntriesRoute uses path params which require special handling
+// Using standard Hono route for this endpoint due to complex param parsing
 app.get("/api/transcripts/:agent/:id", async (c) => {
   try {
     const agent = c.req.param("agent") as AgentType;
@@ -123,8 +352,10 @@ app.get("/api/transcripts/:agent/:id", async (c) => {
     const offset = parseInt(c.req.query("offset") ?? "0", 10);
     const limit = parseInt(c.req.query("limit") ?? "500", 10);
 
-    // Find transcript by scanning (could be optimized with caching)
-    const basePath = expandHome(AGENT_PATHS[agent] ?? "");
+    const basePath = AGENT_ROOTS[agent];
+    if (!basePath) {
+      return c.json({ ok: false, error: "Unknown agent type" }, 400);
+    }
     const transcripts = await scanTranscripts(basePath, agent);
     const transcript = transcripts.find(t => t.id === `${agent}:${id}` || t.name === id);
 
@@ -150,46 +381,48 @@ app.get("/api/transcripts/:agent/:id", async (c) => {
   }
 });
 
-// Get transcript by path (for direct file access)
-app.post("/api/transcripts/by-path", async (c) => {
+app.openapi(transcriptByPathRoute, async (c) => {
   try {
-    const body = await c.req.json();
+    const body = c.req.valid("json");
     const { path: filePath, offset = 0, limit = 500 } = body;
 
-    if (!filePath) {
-      return c.json({ ok: false, error: "Path required" }, 400);
+    let expandedPath: string;
+    try {
+      expandedPath = await resolveAllowedPath(filePath);
+    } catch {
+      return c.json(
+        { ok: false as const, error: "Path not within allowed transcript directories" },
+        403
+      );
     }
-
-    const expandedPath = expandHome(filePath);
     const agent = detectAgentFromPath(expandedPath);
 
     if (!agent) {
-      return c.json({ ok: false, error: "Could not detect agent type from path" }, 400);
+      return c.json({ ok: false as const, error: "Could not detect agent type from path" }, 400);
     }
 
     const { entries, total } = await parseEntries(expandedPath, agent, { offset, limit });
 
     return c.json({
-      ok: true,
+      ok: true as const,
       path: expandedPath,
       agent,
       entries,
       total,
       offset,
       limit
-    });
+    }, 200);
   } catch (error) {
     return c.json({
-      ok: false,
+      ok: false as const,
       error: error instanceof Error ? error.message : String(error)
     }, 500);
   }
 });
 
-// Prepare transcript for review (with redaction preview)
-app.post("/api/review/prepare", async (c) => {
+app.openapi(prepareRoute, async (c) => {
   try {
-    const body = await c.req.json();
+    const body = c.req.valid("json");
     const {
       path: filePath,
       config = { redactSecrets: true, redactPii: true, redactPaths: true },
@@ -199,11 +432,15 @@ app.post("/api/review/prepare", async (c) => {
       rawPreviewLimit = 50000
     } = body;
 
-    if (!filePath) {
-      return c.json({ ok: false, error: "Path required" }, 400);
+    let expandedPath: string;
+    try {
+      expandedPath = await resolveAllowedPath(filePath);
+    } catch {
+      return c.json(
+        { ok: false as const, error: "Path not within allowed transcript directories" },
+        403
+      );
     }
-
-    const expandedPath = expandHome(filePath);
     const result = await prepareTranscript(
       expandedPath,
       config as RedactionConfig,
@@ -213,30 +450,33 @@ app.post("/api/review/prepare", async (c) => {
       rawPreviewLimit
     );
 
-    return c.json({ ok: true, ...result });
+    return c.json({ ok: true as const, ...result }, 200);
   } catch (error) {
     return c.json({
-      ok: false,
+      ok: false as const,
       error: error instanceof Error ? error.message : String(error)
     }, 500);
   }
 });
 
-// Redact transcript (full redaction)
-app.post("/api/review/redact", async (c) => {
+app.openapi(redactRoute, async (c) => {
   try {
-    const body = await c.req.json();
+    const body = c.req.valid("json");
     const {
       path: filePath,
       config = { redactSecrets: true, redactPii: true, redactPaths: true },
       stripFields = []
     } = body;
 
-    if (!filePath) {
-      return c.json({ ok: false, error: "Path required" }, 400);
+    let expandedPath: string;
+    try {
+      expandedPath = await resolveAllowedPath(filePath);
+    } catch {
+      return c.json(
+        { ok: false as const, error: "Path not within allowed transcript directories" },
+        403
+      );
     }
-
-    const expandedPath = expandHome(filePath);
     const { lines, report } = await redactTranscript(
       expandedPath,
       config as RedactionConfig,
@@ -244,34 +484,37 @@ app.post("/api/review/redact", async (c) => {
     );
 
     return c.json({
-      ok: true,
+      ok: true as const,
       redactedContent: lines.join("\n"),
       lineCount: lines.length,
       report
-    });
+    }, 200);
   } catch (error) {
     return c.json({
-      ok: false,
+      ok: false as const,
       error: error instanceof Error ? error.message : String(error)
     }, 500);
   }
 });
 
-// Analyze risk
-app.post("/api/review/risk", async (c) => {
+app.openapi(riskRoute, async (c) => {
   try {
-    const body = await c.req.json();
+    const body = c.req.valid("json");
     const {
       path: filePath,
       thresholds = { secrets: 1, pii: 3, paths: 5 },
       maxPreviewLines = 100
     } = body;
 
-    if (!filePath) {
-      return c.json({ ok: false, error: "Path required" }, 400);
+    let expandedPath: string;
+    try {
+      expandedPath = await resolveAllowedPath(filePath);
+    } catch {
+      return c.json(
+        { ok: false as const, error: "Path not within allowed transcript directories" },
+        403
+      );
     }
-
-    const expandedPath = expandHome(filePath);
     const fileStats = await stat(expandedPath);
     const agent = detectAgentFromPath(expandedPath) ?? "custom";
 
@@ -290,20 +533,38 @@ app.post("/api/review/risk", async (c) => {
 
     const summary = await buildRiskSummary(transcript, thresholds, maxPreviewLines);
 
-    return c.json({ ok: true, summary });
+    return c.json({ ok: true as const, summary }, 200);
   } catch (error) {
     return c.json({
-      ok: false,
+      ok: false as const,
       error: error instanceof Error ? error.message : String(error)
     }, 500);
   }
 });
 
-// Serve static web UI
+// ============================================================================
+// OpenAPI Spec Endpoint
+// ============================================================================
+
+app.doc("/openapi.json", {
+  openapi: "3.1.0",
+  info: {
+    title: "Agentwatch Review API",
+    version: "0.1.0",
+    description: "API for reviewing, redacting, and analyzing AI agent transcripts"
+  },
+  servers: [
+    { url: `http://localhost:${PORT}`, description: "Local development server" }
+  ]
+});
+
+// ============================================================================
+// Static Files & SPA Fallback
+// ============================================================================
+
 const webDir = join(import.meta.dir, "..", "web");
 app.use("/*", serveStatic({ root: webDir }));
 
-// Fallback to index.html for SPA routing
 app.get("*", async (c) => {
   const indexPath = join(webDir, "index.html");
   try {
@@ -314,18 +575,22 @@ app.get("*", async (c) => {
   }
 });
 
-// Start server
+// ============================================================================
+// Start Server
+// ============================================================================
+
 console.log(`
 ┌─────────────────────────────────────────────────────────┐
 │                                                         │
 │   Agentwatch Review Server                              │
 │                                                         │
 │   URL: http://localhost:${PORT}                           │
+│   OpenAPI: http://localhost:${PORT}/openapi.json          │
 │                                                         │
 │   Transcript Paths:                                     │
-│   • Claude: ${AGENT_PATHS.claude.padEnd(40)}│
-│   • Codex:  ${AGENT_PATHS.codex.padEnd(40)}│
-│   • Gemini: ${AGENT_PATHS.gemini.padEnd(40)}│
+│   • Claude: ${AGENT_ROOTS.claude.padEnd(40)}│
+│   • Codex:  ${AGENT_ROOTS.codex.padEnd(40)}│
+│   • Gemini: ${AGENT_ROOTS.gemini.padEnd(40)}│
 │                                                         │
 └─────────────────────────────────────────────────────────┘
 `);

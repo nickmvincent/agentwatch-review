@@ -3,25 +3,37 @@
   "version": "0.1.0",
   "description": "Review, redact, and analyze AI agent transcripts for safe sharing",
   "type": "module",
-  "main": "src/index.ts",
-  "types": "src/index.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts",
-    "./redaction": "./src/redaction.ts",
-    "./risk": "./src/risk.ts",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./redaction": {
+      "types": "./dist/redaction.d.ts",
+      "default": "./dist/redaction.js"
+    },
+    "./risk": {
+      "types": "./dist/risk.d.ts",
+      "default": "./dist/risk.js"
+    },
     "./web": "./web/index.html"
   },
   "bin": {
     "agentwatch-review": "./src/standalone.ts"
   },
   "scripts": {
+    "build": "tsc",
     "dev": "bun run src/standalone.ts",
     "start": "bun run src/standalone.ts",
     "test": "bun test",
+    "prepublishOnly": "npm run build",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@agentwatch/parsing": "file:../agentwatch-parsing",
+    "@hono/zod-openapi": "0.19.10",
     "hono": "^4.0.0",
     "zod": "^3.22.4"
   },
@@ -30,6 +42,7 @@
     "typescript": "^5.0.0"
   },
   "files": [
+    "dist",
     "src",
     "web",
     "README.md"
