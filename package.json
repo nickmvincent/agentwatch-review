@@ -28,6 +28,9 @@
     "dev": "bun run src/standalone.ts",
     "start": "bun run src/standalone.ts",
     "test": "bun test",
+    "test:unit": "bun test test/review.unit.test.ts",
+    "test:e2e": "bun test test/standalone.e2e.test.ts",
+    "benchmark": "bun run test/benchmark.ts",
     "prepublishOnly": "npm run build",
     "typecheck": "tsc --noEmit"
   },

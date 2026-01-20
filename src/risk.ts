@@ -4,6 +4,7 @@
  */
 
 import { readFile } from "fs/promises";
+import { REDACTION_RULES } from "./redaction";
 
 export type RiskLevel = "low" | "medium" | "high";
 
@@ -54,30 +55,12 @@ export type RiskRecord = {
   summary: RiskSummary;
 };
 
-const RISK_RULES = [
-  { id: "openai_key", category: "secrets", regex: /sk-[A-Za-z0-9]{20,}/g },
-  {
-    id: "anthropic_key",
-    category: "secrets",
-    regex: /sk-ant-[A-Za-z0-9-]{10,}/g
-  },
-  { id: "github_token", category: "secrets", regex: /ghp_[A-Za-z0-9]{30,}/g },
-  {
-    id: "email",
-    category: "pii",
-    regex: /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi
-  },
-  {
-    id: "path_unix_user",
-    category: "paths",
-    regex: /\/(Users|home)\/[^/\\]+/g
-  },
-  {
-    id: "path_windows_user",
-    category: "paths",
-    regex: /([A-Za-z]):\\Users\\[^\\]+/g
-  }
-];
+// Use the same rules as REDACTION_RULES for consistent risk detection
+const RISK_RULES = REDACTION_RULES.map((rule) => ({
+  id: rule.id,
+  category: rule.category,
+  regex: rule.regex
+}));
 
 function countMatches(regex: RegExp, text: string): number {
   const matches = text.match(regex);

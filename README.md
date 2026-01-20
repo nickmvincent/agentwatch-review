@@ -85,6 +85,12 @@ bun run src/standalone.ts --port 9000 --claude ~/.claude/projects
 
 Then open http://localhost:8800 in your browser.
 
+**Server Flags**:
+- `--port <n>` - Port to listen on (default: 8800)
+- `--cors <origins>` - Comma-separated CORS allowlist
+- `--cors-any` - Allow any CORS origin (**unsafe, dev-only**)
+- `--allow-any-path` - Allow reading any local path (**unsafe**)
+
 ## Redaction Rules
 
 Built-in patterns for:
@@ -94,6 +100,8 @@ Built-in patterns for:
 | **Secrets** | OpenAI keys, Anthropic keys, GitHub tokens, AWS keys, Slack tokens, Stripe keys, database URLs, private keys, JWTs |
 | **PII** | Email addresses, US phone numbers, SSN, credit cards, IP addresses |
 | **Paths** | Unix user paths (`/Users/...`, `/home/...`), Windows user paths |
+
+> **Note on AWS Secret Keys**: The AWS secret key pattern matches any 40-character base64 string, which may produce false positives on SHA256 hashes, session tokens, or other encoded data. This is intentional (conservative) - review flagged items before sharing.
 
 ### Custom Regex
 
