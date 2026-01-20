@@ -126,9 +126,19 @@ async function resolveAllowedPath(filePath: string): Promise<string> {
   const resolved = resolve(expanded);
   if (ALLOW_ANY_PATH) return resolved;
 
-  const targetPath = await realpath(resolved).catch(() => resolved);
+  // Resolve symlinks to prevent path traversal attacks
+  // Reject if realpath fails (file doesn't exist or permission denied)
+  let targetPath: string;
+  try {
+    targetPath = await realpath(resolved);
+  } catch {
+    throw new Error("path_not_allowed");
+  }
+
   const roots = Object.values(AGENT_ROOTS).filter(Boolean);
   for (const root of roots) {
+    // For roots, fall back to the original path if realpath fails
+    // (root dir may not exist yet, which is fine)
     const rootPath = await realpath(root).catch(() => root);
     if (isPathWithin(rootPath, targetPath)) {
       return resolved;

@@ -11,7 +11,10 @@
  * - Custom regex patterns
  */
 
-import { readFile } from "fs/promises";
+import { readFile, stat } from "fs/promises";
+
+// Maximum file size for processing (100MB)
+const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024;
 
 // ============================================================================
 // Types
@@ -35,6 +38,25 @@ export type RedactionReport = {
   residueWarnings: string[];
   customRegexErrors: string[];
 };
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+/**
+ * Build set of enabled redaction categories from config.
+ * Extracted to avoid duplication across redactText, redactTranscript, prepareTranscript.
+ */
+export function buildEnabledCategories(config: RedactionConfig): Set<string> {
+  const enabled = new Set<string>();
+  if (config.redactSecrets) enabled.add("secrets");
+  if (config.redactPii) enabled.add("pii");
+  if (config.redactPaths) enabled.add("paths");
+  if (config.maskCodeBlocks) enabled.add("code_blocks");
+  if (config.entropyDetection) enabled.add("entropy");
+  if (config.customRegex?.length) enabled.add("custom");
+  return enabled;
+}
 
 // ============================================================================
 // Redaction Rules
@@ -152,7 +174,8 @@ export const REDACTION_RULES = [
   {
     id: "ssn",
     category: "pii",
-    regex: /\b\d{3}-\d{2}-\d{4}\b/g,
+    // Negative lookbehind to exclude dates (YYYY-MM-DD where first group would be month)
+    regex: /(?<!\d{4}-)\b\d{3}-\d{2}-\d{4}\b/g,
     replacement: "<SSN>"
   },
   {
@@ -302,6 +325,9 @@ export function detectHighEntropyStrings(
 // Redaction Functions
 // ============================================================================
 
+// Valid regex flags
+const VALID_REGEX_FLAGS = /^[gimsuy]*$/;
+
 export function parseCustomRegex(pattern: string): RegExp | null {
   const trimmed = pattern.trim();
   if (!trimmed) return null;
@@ -309,7 +335,11 @@ export function parseCustomRegex(pattern: string): RegExp | null {
     const lastSlash = trimmed.lastIndexOf("/");
     const body = trimmed.slice(1, lastSlash);
     const flags = trimmed.slice(lastSlash + 1);
-    return new RegExp(body, flags);
+    // Validate flags before creating RegExp
+    if (flags && !VALID_REGEX_FLAGS.test(flags)) {
+      throw new Error(`Invalid regex flags: ${flags}`);
+    }
+    return new RegExp(body, flags || "g");
   }
   return new RegExp(trimmed, "g");
 }
@@ -334,15 +364,7 @@ export function redactText(
   report: RedactionReport
 ): string {
   let output = input;
-  const enabled = new Set<string>();
-  if (config.redactSecrets) enabled.add("secrets");
-  if (config.redactPii) enabled.add("pii");
-  if (config.redactPaths) enabled.add("paths");
-  if (config.maskCodeBlocks) enabled.add("code_blocks");
-  if (config.entropyDetection) enabled.add("entropy");
-  if (config.customRegex && config.customRegex.length > 0) {
-    enabled.add("custom");
-  }
+  const enabled = buildEnabledCategories(config);
 
   if (config.maskCodeBlocks) {
     output = applyRedaction(
@@ -556,8 +578,16 @@ export async function redactTranscript(
   path: string,
   config: RedactionConfig,
   stripFields?: string[],
-  residueSampleChars = 200000
+  residueSampleChars = 200000,
+  maxSizeBytes = MAX_FILE_SIZE_BYTES
 ): Promise<{ lines: string[]; report: RedactionReport }> {
+  // Check file size before loading
+  const fileStats = await stat(path);
+  if (fileStats.size > maxSizeBytes) {
+    throw new Error(
+      `File size ${fileStats.size} bytes exceeds maximum ${maxSizeBytes} bytes`
+    );
+  }
   const raw = await readFile(path, "utf8");
   const lines = raw.split("\n").filter((line) => line.trim());
   const report: RedactionReport = {
@@ -583,15 +613,7 @@ export async function redactTranscript(
     }
   }
 
-  const enabled = new Set<string>();
-  if (config.redactSecrets) enabled.add("secrets");
-  if (config.redactPii) enabled.add("pii");
-  if (config.redactPaths) enabled.add("paths");
-  if (config.maskCodeBlocks) enabled.add("code_blocks");
-  if (config.entropyDetection) enabled.add("entropy");
-  if (config.customRegex && config.customRegex.length > 0) {
-    enabled.add("custom");
-  }
+  const enabled = buildEnabledCategories(config);
   report.enabledCategories = Array.from(enabled);
   const sampleSize = Math.max(0, residueSampleChars);
   report.residueWarnings = collectResidueWarnings(
@@ -608,7 +630,8 @@ export async function prepareTranscript(
   stripFields: string[],
   previewLines: number,
   previewChars: number,
-  rawPreviewLimit: number
+  rawPreviewLimit: number,
+  maxSizeBytes = MAX_FILE_SIZE_BYTES
 ): Promise<{
   previewOriginal: string;
   previewRedacted: string;
@@ -619,6 +642,13 @@ export async function prepareTranscript(
   fieldsStripped: string[];
   redactedEntries: unknown[];
 }> {
+  // Check file size before loading
+  const fileStats = await stat(path);
+  if (fileStats.size > maxSizeBytes) {
+    throw new Error(
+      `File size ${fileStats.size} bytes exceeds maximum ${maxSizeBytes} bytes`
+    );
+  }
   const raw = await readFile(path, "utf8");
   const parsed = parseJsonLines(raw);
   const report: RedactionReport = {
@@ -666,15 +696,7 @@ export async function prepareTranscript(
     ? rawRedactedFull.slice(0, rawLimit)
     : rawRedactedFull;
 
-  const enabled = new Set<string>();
-  if (config.redactSecrets) enabled.add("secrets");
-  if (config.redactPii) enabled.add("pii");
-  if (config.redactPaths) enabled.add("paths");
-  if (config.maskCodeBlocks) enabled.add("code_blocks");
-  if (config.entropyDetection) enabled.add("entropy");
-  if (config.customRegex && config.customRegex.length > 0) {
-    enabled.add("custom");
-  }
+  const enabled = buildEnabledCategories(config);
   report.enabledCategories = Array.from(enabled);
   report.residueWarnings = collectResidueWarnings(rawRedacted, enabled);
 

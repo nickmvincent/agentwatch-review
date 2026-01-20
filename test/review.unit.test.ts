@@ -7,6 +7,8 @@ import {
   redactTranscript,
   prepareTranscript,
   calculateEntropy,
+  parseCustomRegex,
+  buildEnabledCategories,
   REDACTION_RULES,
   DEFAULT_PROFILES,
   ReviewVerdictSchema,
@@ -261,5 +263,127 @@ describe("types", () => {
       safety: 5
     };
     expect(QualityScoreSchema.safeParse(score).success).toBe(true);
+  });
+});
+
+describe("edge cases", () => {
+  test("does not redact dates as SSN", () => {
+    const text = "Date: 2024-01-15 and timestamp 2023-12-31";
+    const config: RedactionConfig = { redactSecrets: false, redactPii: true, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    // Dates should NOT be redacted
+    expect(result).toContain("2024-01-15");
+    expect(result).toContain("2023-12-31");
+    expect(report.counts.ssn).toBeUndefined();
+  });
+
+  test("redacts actual SSN patterns", () => {
+    const text = "SSN: 123-45-6789";
+    const config: RedactionConfig = { redactSecrets: false, redactPii: true, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<SSN>");
+    expect(result).not.toContain("123-45-6789");
+  });
+
+  test("handles empty transcript files", async () => {
+    const { dir, filePath } = await writeTempTranscript([]);
+    try {
+      const config: RedactionConfig = { redactSecrets: true, redactPii: true, redactPaths: true };
+      const result = await redactTranscript(filePath, config);
+      expect(result.lines).toEqual([]);
+      expect(result.report.totalRedactions).toBe(0);
+      expect(result.report.skippedLines).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("handles transcript with only invalid JSON", async () => {
+    const lines = ["not-json", "also-not-json", "{broken"];
+    const { dir, filePath } = await writeTempTranscript(lines);
+    try {
+      const config: RedactionConfig = { redactSecrets: true, redactPii: true, redactPaths: true };
+      const result = await redactTranscript(filePath, config);
+      expect(result.lines).toEqual([]);
+      expect(result.report.skippedLines).toBe(3);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("custom regex with invalid flags throws error", () => {
+    expect(() => parseCustomRegex("/pattern/xyz")).toThrow("Invalid regex flags");
+  });
+
+  test("custom regex with valid flags works", () => {
+    const regex = parseCustomRegex("/test/gi");
+    expect(regex).not.toBeNull();
+    expect(regex?.flags).toBe("gi");
+  });
+
+  test("custom regex errors are captured in report", () => {
+    const config: RedactionConfig = {
+      redactSecrets: true,
+      redactPii: false,
+      redactPaths: false,
+      customRegex: ["/[invalid(/"]  // Broken regex
+    };
+    const report = createReport();
+    const text = "some text";
+    // Should not throw, but capture error
+    const result = redactText(text, config, report);
+    expect(result).toBe("some text");
+    expect(report.customRegexErrors.length).toBeGreaterThan(0);
+  });
+
+  test("buildEnabledCategories includes correct categories", () => {
+    const config: RedactionConfig = {
+      redactSecrets: true,
+      redactPii: false,
+      redactPaths: true,
+      entropyDetection: true,
+      customRegex: ["test"]
+    };
+    const enabled = buildEnabledCategories(config);
+    expect(enabled.has("secrets")).toBe(true);
+    expect(enabled.has("pii")).toBe(false);
+    expect(enabled.has("paths")).toBe(true);
+    expect(enabled.has("entropy")).toBe(true);
+    expect(enabled.has("custom")).toBe(true);
+  });
+});
+
+describe("security", () => {
+  test("entropy detection completes quickly on long strings", () => {
+    // Test that we don't have ReDoS issues
+    const longString = "a".repeat(10000);
+    const config: RedactionConfig = {
+      redactSecrets: false,
+      redactPii: false,
+      redactPaths: false,
+      entropyDetection: true
+    };
+    const report = createReport();
+    const start = Date.now();
+    redactText(longString, config, report);
+    const elapsed = Date.now() - start;
+    expect(elapsed).toBeLessThan(1000); // Should be well under 1 second
+  });
+
+  test("custom regex completes quickly on long strings", () => {
+    const config: RedactionConfig = {
+      redactSecrets: false,
+      redactPii: false,
+      redactPaths: false,
+      customRegex: ["/test/g"]
+    };
+    const report = createReport();
+    const longString = "test ".repeat(10000);
+    const start = Date.now();
+    redactText(longString, config, report);
+    const elapsed = Date.now() - start;
+    expect(elapsed).toBeLessThan(1000);
   });
 });

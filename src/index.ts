@@ -31,6 +31,8 @@ export {
   prepareTranscript,
   calculateEntropy,
   detectHighEntropyStrings,
+  parseCustomRegex,
+  buildEnabledCategories,
   REDACTION_RULES,
   type RedactionConfig,
   type RedactionReport
