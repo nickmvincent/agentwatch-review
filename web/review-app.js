@@ -272,6 +272,38 @@ const SENSITIVE_PATTERNS = [
   }
 ];
 
+const VERDICT_ALIASES = {
+  unreviewed: "unreviewed",
+  approved: "approved",
+  rejected: "rejected",
+  flagged: "flagged",
+  good: "approved",
+  bad: "rejected",
+  fail: "rejected",
+  mixed: "flagged"
+};
+
+const VERDICT_LABELS = {
+  unreviewed: "Unreviewed",
+  approved: "Approved",
+  rejected: "Rejected",
+  flagged: "Flagged"
+};
+
+function normalizeVerdict(value) {
+  const key = String(value || "").trim().toLowerCase();
+  return VERDICT_ALIASES[key] || "unreviewed";
+}
+
+function getVerdictMeta(value) {
+  const normalized = normalizeVerdict(value);
+  return {
+    value: normalized,
+    label: VERDICT_LABELS[normalized] || normalized,
+    className: `verdict-${normalized}`
+  };
+}
+
 function setStatus(message, isError = false) {
   setStatusBase(reviewStatusEl, message, isError);
 }
@@ -380,14 +412,13 @@ function renderTranscriptList(items) {
     }
     el.dataset.id = item.id;
 
-    const verdict = item.review?.verdict || "unreviewed";
-    const verdictClass = `verdict-${verdict}`;
+    const verdictMeta = getVerdictMeta(item.review?.verdict);
 
     el.innerHTML = `
       <div class="review-transcript-name">${escapeHtml(item.name || "Untitled")}</div>
       <div class="review-transcript-meta">
         <span class="review-transcript-agent">${escapeHtml(item.agent || "unknown")}</span>
-        <span class="review-transcript-verdict ${verdictClass}">${verdict}</span>
+        <span class="review-transcript-verdict ${verdictMeta.className}">${escapeHtml(verdictMeta.label)}</span>
         <span class="review-transcript-date">${formatTime(item.modifiedAt)}</span>
       </div>
     `;
@@ -1108,13 +1139,15 @@ function applyFilters() {
   const search = reviewSearchEl?.value.trim().toLowerCase() || "";
   const agent = reviewAgentEl?.value.trim().toLowerCase() || "";
   const verdict = reviewVerdictFilterEl?.value.trim().toLowerCase() || "";
+  const verdictFilter = verdict ? normalizeVerdict(verdict) : "";
   const shareOnly = reviewFilterShareEl?.checked || false;
   const quarantineOnly = reviewFilterQuarantineEl?.checked || false;
 
   const filtered = transcripts.filter((item) => {
     const agentValue = (item.agent ?? "").toLowerCase();
     if (agent && agentValue !== agent) return false;
-    if (verdict && (item.review?.verdict ?? "unreviewed") !== verdict) {
+    const itemVerdict = normalizeVerdict(item.review?.verdict ?? "unreviewed");
+    if (verdictFilter && itemVerdict !== verdictFilter) {
       return false;
     }
     if (shareOnly && !item.review?.shareApproved) return false;
@@ -1267,7 +1300,7 @@ async function loadAnnotation(id) {
     }
     const annotation = parsed.annotation ?? {};
     if (reviewVerdictEl)
-      reviewVerdictEl.value = annotation.verdict ?? "unreviewed";
+      reviewVerdictEl.value = normalizeVerdict(annotation.verdict ?? "unreviewed");
     if (reviewTagsEl) reviewTagsEl.value = (annotation.tags ?? []).join(", ");
     if (reviewNotesEl) reviewNotesEl.value = annotation.notes ?? "";
     if (reviewShareApprovedEl)

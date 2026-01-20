@@ -3070,24 +3070,26 @@ ins.track-inserted,
 }
 
 /* Verdict Badge Colors */
+.verdict-approved,
+.review-transcript-verdict.verdict-approved,
 .verdict-good,
 .review-transcript-verdict.verdict-good {
   background: var(--success-bg);
   color: var(--success);
 }
 
+.verdict-rejected,
+.review-transcript-verdict.verdict-rejected,
 .verdict-bad,
-.review-transcript-verdict.verdict-bad {
-  background: var(--error-bg);
-  color: var(--error);
-}
-
+.review-transcript-verdict.verdict-bad,
 .verdict-fail,
 .review-transcript-verdict.verdict-fail {
   background: var(--error-bg);
   color: var(--error);
 }
 
+.verdict-flagged,
+.review-transcript-verdict.verdict-flagged,
 .verdict-mixed,
 .review-transcript-verdict.verdict-mixed {
   background: var(--warning-bg);

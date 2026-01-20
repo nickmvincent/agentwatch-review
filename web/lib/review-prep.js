@@ -19,22 +19,80 @@ const REDACTION_RULES = [
     replacement: "<GITHUB_TOKEN>"
   },
   {
-    id: "aws_key",
+    id: "github_token_classic",
     category: "secrets",
-    regex: /AKIA[0-9A-Z]{16}/g,
-    replacement: "<AWS_KEY>"
+    regex: /gh[pousr]_[A-Za-z0-9]{36,}/g,
+    replacement: "<GITHUB_TOKEN>"
   },
   {
-    id: "stripe_key",
+    id: "aws_access_key",
     category: "secrets",
-    regex: /sk_live_[A-Za-z0-9]{20,}/g,
-    replacement: "<STRIPE_KEY>"
+    regex: /AKIA[0-9A-Z]{16}/g,
+    replacement: "<AWS_ACCESS_KEY>"
+  },
+  {
+    id: "aws_secret_key",
+    category: "secrets",
+    regex: /(?<![A-Za-z0-9/+=])[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/g,
+    replacement: "<AWS_SECRET_KEY>"
   },
   {
     id: "slack_token",
     category: "secrets",
-    regex: /xox[baprs]-[A-Za-z0-9-]{10,}/g,
+    regex: /xox[baprs]-[0-9A-Za-z-]{10,}/g,
     replacement: "<SLACK_TOKEN>"
+  },
+  {
+    id: "stripe_key",
+    category: "secrets",
+    regex: /sk_live_[0-9a-zA-Z]{24,}/g,
+    replacement: "<STRIPE_KEY>"
+  },
+  {
+    id: "stripe_test_key",
+    category: "secrets",
+    regex: /sk_test_[0-9a-zA-Z]{24,}/g,
+    replacement: "<STRIPE_TEST_KEY>"
+  },
+  // Database URLs
+  {
+    id: "postgres_url",
+    category: "secrets",
+    regex: /postgres(?:ql)?:\/\/[^\s"'`]+/gi,
+    replacement: "<DATABASE_URL>"
+  },
+  {
+    id: "mysql_url",
+    category: "secrets",
+    regex: /mysql:\/\/[^\s"'`]+/gi,
+    replacement: "<DATABASE_URL>"
+  },
+  {
+    id: "mongodb_url",
+    category: "secrets",
+    regex: /mongodb(?:\+srv)?:\/\/[^\s"'`]+/gi,
+    replacement: "<DATABASE_URL>"
+  },
+  {
+    id: "redis_url",
+    category: "secrets",
+    regex: /rediss?:\/\/[^\s"'`]+/gi,
+    replacement: "<DATABASE_URL>"
+  },
+  // Private Keys
+  {
+    id: "private_key_pem",
+    category: "secrets",
+    regex:
+      /-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----[\s\S]*?-----END\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----/g,
+    replacement: "<PRIVATE_KEY>"
+  },
+  // JWT Tokens
+  {
+    id: "jwt_token",
+    category: "secrets",
+    regex: /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+    replacement: "<JWT_TOKEN>"
   },
   // PII
   {
@@ -46,13 +104,13 @@ const REDACTION_RULES = [
   {
     id: "phone_us",
     category: "pii",
-    regex: /(?:\+?1[-.\s]?)?\(?[0-9]{3}\)?[-.\s]?[0-9]{3}[-.\s]?[0-9]{4}/g,
+    regex: /\+?1?[-.\s]?\(?[0-9]{3}\)?[-.\s]?[0-9]{3}[-.\s]?[0-9]{4}/g,
     replacement: "<PHONE>"
   },
   {
     id: "ssn",
     category: "pii",
-    regex: /\b\d{3}[-\s]?\d{2}[-\s]?\d{4}\b/g,
+    regex: /\b\d{3}-\d{2}-\d{4}\b/g,
     replacement: "<SSN>"
   },
   {
@@ -64,7 +122,8 @@ const REDACTION_RULES = [
   {
     id: "ip_address",
     category: "pii",
-    regex: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
+    regex:
+      /\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b/g,
     replacement: "<IP_ADDRESS>"
   },
   // Paths
@@ -83,22 +142,107 @@ const REDACTION_RULES = [
 ];
 
 const RESIDUE_RULES = [
+  // Secrets
   {
+    id: "token_like",
     category: "secrets",
     regex: /sk-[A-Za-z0-9]{20,}/g,
-    message: "Token-like strings remain. Review sanitized output."
+    message: "OpenAI/Anthropic key-like strings remain."
   },
   {
+    id: "aws_key_like",
+    category: "secrets",
+    regex: /AKIA[0-9A-Z]{16}/g,
+    message: "AWS access key-like strings remain."
+  },
+  {
+    id: "jwt_like",
+    category: "secrets",
+    regex: /eyJ[A-Za-z0-9_-]{20,}\./g,
+    message: "JWT-like strings remain."
+  },
+  {
+    id: "database_url_like",
+    category: "secrets",
+    regex: /(?:postgres|mysql|mongodb|redis)s?:\/\//gi,
+    message: "Database URL-like strings remain."
+  },
+  {
+    id: "private_key_like",
+    category: "secrets",
+    regex: /-----BEGIN.*PRIVATE.*KEY-----/g,
+    message: "Private key-like strings remain."
+  },
+  // PII
+  {
+    id: "email_like",
     category: "pii",
     regex: /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,
-    message: "Email-like strings remain. Review sanitized output."
+    message: "Email-like strings remain."
   },
   {
+    id: "ssn_like",
+    category: "pii",
+    regex: /\b\d{3}-\d{2}-\d{4}\b/g,
+    message: "SSN-like strings remain."
+  },
+  {
+    id: "credit_card_like",
+    category: "pii",
+    regex: /\b(?:\d{4}[-\s]?){3}\d{4}\b/g,
+    message: "Credit card-like strings remain."
+  },
+  // Paths
+  {
+    id: "path_unix_like",
     category: "paths",
     regex: /\/(Users|home)\/[^/\\]+/g,
-    message: "Path-like strings remain. Review sanitized output."
+    message: "Unix path-like strings remain."
+  },
+  {
+    id: "path_windows_like",
+    category: "paths",
+    regex: /[A-Za-z]:\\Users\\[^\\]+/g,
+    message: "Windows path-like strings remain."
   }
 ];
+
+const DEFAULT_ENTROPY_THRESHOLD = 4.0;
+
+export function calculateEntropy(str) {
+  if (!str || str.length === 0) return 0;
+  const freq = new Map();
+  for (const char of str) {
+    freq.set(char, (freq.get(char) || 0) + 1);
+  }
+  let entropy = 0;
+  const len = str.length;
+  for (const count of freq.values()) {
+    const p = count / len;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+export function detectHighEntropyStrings(
+  text,
+  threshold = DEFAULT_ENTROPY_THRESHOLD
+) {
+  const pattern = /\b[A-Za-z0-9_\-+=\/]{20,}\b/g;
+  const results = [];
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    const entropy = calculateEntropy(match[0]);
+    if (entropy >= threshold) {
+      results.push({
+        match: match[0],
+        entropy,
+        start: match.index
+      });
+    }
+  }
+  return results;
+}
 
 function parseCustomRegex(pattern) {
   const trimmed = pattern.trim();
@@ -126,6 +270,7 @@ function buildEnabled(config) {
   if (config.redactPii) enabled.add("pii");
   if (config.redactPaths) enabled.add("paths");
   if (config.maskCodeBlocks) enabled.add("code_blocks");
+  if (config.entropyDetection) enabled.add("entropy");
   if (config.customRegex && config.customRegex.length > 0) {
     enabled.add("custom");
   }
@@ -240,6 +385,21 @@ export function redactText(input, config, report) {
     const regex = new RegExp(rule.regex.source, rule.regex.flags);
     output = applyRedaction(output, regex, rule.replacement, report, rule.id);
   });
+
+  if (config.entropyDetection) {
+    const threshold =
+      config.entropyThreshold !== undefined
+        ? config.entropyThreshold
+        : DEFAULT_ENTROPY_THRESHOLD;
+    const highEntropyMatches = detectHighEntropyStrings(output, threshold);
+    for (const { match } of highEntropyMatches) {
+      if (match.includes("<") && match.includes(">")) continue;
+      if (/^[A-Fa-f0-9]+$/.test(match)) continue;
+      output = output.replace(match, "<HIGH_ENTROPY_SECRET>");
+      report.counts.entropy = (report.counts.entropy || 0) + 1;
+      report.totalRedactions += 1;
+    }
+  }
 
   report.enabledCategories = Array.from(enabled);
   return output;

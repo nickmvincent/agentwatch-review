@@ -21,7 +21,7 @@
  */
 
 // Types
-export * from "./types";
+export * from "./types.js";
 
 // Redaction
 export {
@@ -34,7 +34,7 @@ export {
   REDACTION_RULES,
   type RedactionConfig,
   type RedactionReport
-} from "./redaction";
+} from "./redaction.js";
 
 // Risk Analysis
 export {
@@ -46,4 +46,4 @@ export {
   type RiskEvaluation,
   type RiskDetail,
   type RiskSummary
-} from "./risk";
+} from "./risk.js";

@@ -1,6 +1,11 @@
 import { expect, test, describe } from "bun:test";
+import { mkdtemp, writeFile, rm } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
 import {
   redactText,
+  redactTranscript,
+  prepareTranscript,
   calculateEntropy,
   REDACTION_RULES,
   DEFAULT_PROFILES,
@@ -20,6 +25,13 @@ function createReport(): RedactionReport {
     residueWarnings: [],
     customRegexErrors: []
   };
+}
+
+async function writeTempTranscript(lines: string[]) {
+  const dir = await mkdtemp(join(tmpdir(), "agentwatch-review-"));
+  const filePath = join(dir, "transcript.jsonl");
+  await writeFile(filePath, lines.join("\n"));
+  return { dir, filePath };
 }
 
 describe("redaction", () => {
@@ -91,6 +103,22 @@ describe("redaction", () => {
     expect(report.counts.openai_key).toBe(1);
     expect(report.counts.github_token).toBe(1);
   });
+
+  test("redacts high-entropy strings when enabled", () => {
+    const token = "AbCdEfGhIjKlMnOpQrStUvWxYz012345";
+    const text = `Token: ${token}`;
+    const config: RedactionConfig = {
+      redactSecrets: false,
+      redactPii: false,
+      redactPaths: false,
+      entropyDetection: true,
+      entropyThreshold: 3.5
+    };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<HIGH_ENTROPY_SECRET>");
+    expect(report.counts.entropy).toBe(1);
+  });
 });
 
 describe("entropy", () => {
@@ -103,6 +131,68 @@ describe("entropy", () => {
 
     expect(high).toBeGreaterThan(3);
     expect(low).toBeLessThan(1);
+  });
+});
+
+describe("transcripts", () => {
+  test("redacts transcript files and reports skipped lines", async () => {
+    const lines = [
+      JSON.stringify({ role: "user", content: "Hello" }),
+      "not-json",
+      JSON.stringify({
+        role: "assistant",
+        content: "Key sk-1234567890abcdefghijklmnopqrstuvwxyz"
+      })
+    ];
+    const { dir, filePath } = await writeTempTranscript(lines);
+    try {
+      const config: RedactionConfig = {
+        redactSecrets: true,
+        redactPii: false,
+        redactPaths: false
+      };
+      const result = await redactTranscript(filePath, config);
+      expect(result.report.skippedLines).toBe(1);
+      expect(result.lines.join("\n")).toContain("<OPENAI_KEY>");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("prepares transcript previews and strips fields", async () => {
+    const lines = [
+      JSON.stringify({
+        role: "user",
+        content: "Hello",
+        metadata: { path: "/Users/jane/projects/app" }
+      }),
+      JSON.stringify({
+        role: "assistant",
+        content: "Key sk-1234567890abcdefghijklmnopqrstuvwxyz"
+      })
+    ];
+    const { dir, filePath } = await writeTempTranscript(lines);
+    try {
+      const config: RedactionConfig = {
+        redactSecrets: true,
+        redactPii: false,
+        redactPaths: true
+      };
+      const result = await prepareTranscript(
+        filePath,
+        config,
+        ["metadata"],
+        5,
+        1000,
+        5000
+      );
+      const first = result.redactedEntries[0] as Record<string, unknown>;
+      expect(first.metadata).toBeUndefined();
+      expect(result.previewRedacted).toContain("<OPENAI_KEY>");
+      expect(result.report.skippedLines).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
