@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Agentwatch · Review (Static)</title>
+    <link rel="stylesheet" href="/shared.css" />
+    <link rel="stylesheet" href="/feature.css" />
+    <script src="https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.min.js"></script>
+  </head>
+  <body data-page="review-app" data-mode="standalone">
+    <div class="app-shell">
+      <header class="app-shell-header">
+        <div class="app-brand">
+          <div class="app-title">Agentwatch</div>
+          <div class="app-subtitle">Transcript Review</div>
+        </div>
+        <div class="static-mode-badge">Standalone</div>
+        <div class="app-status" id="app-status"></div>
+      </header>
+
+      <main class="page">
+        <header class="page-header">
+          <h1>Review App</h1>
+          <div class="subtitle">
+            Upload a ZIP file or use tutorial examples to review and redact transcripts.
+            <span class="static-notice">Running in static mode - all processing happens locally in your browser.</span>
+          </div>
+        </header>
+
+        <!-- Guide Banner (collapsible) -->
+        <details class="review-guide" id="review-guide" open>
+          <summary class="review-guide-toggle">How to use this page</summary>
+          <div class="review-guide-content">
+            <div class="guide-steps">
+              <div class="guide-step">
+                <span class="guide-step-num">1</span>
+                <div>
+                  <strong>Upload a transcript ZIP</strong> using the panel in the left sidebar,
+                  or select a tutorial example to get started.
+                </div>
+              </div>
+              <div class="guide-step">
+                <span class="guide-step-num">2</span>
+                <div>
+                  <strong>Review the content</strong> in the preview panel.
+                  Switch between Chat, Full Data, and Raw JSON views.
+                  The diff column shows what will be redacted.
+                </div>
+              </div>
+              <div class="guide-step">
+                <span class="guide-step-num">3</span>
+                <div>
+                  <strong>Check the scan results</strong> for sensitive patterns
+                  like emails, phone numbers, API keys.
+                </div>
+              </div>
+              <div class="guide-step">
+                <span class="guide-step-num">4</span>
+                <div>
+                  <strong>Download the redacted version</strong> using the Export panel.
+                  All processing happens locally in your browser.
+                </div>
+              </div>
+            </div>
+            <div class="guide-note">
+              <strong>Note:</strong> This is the static/offline version. Annotations are stored
+              locally in this browser session only and will not persist after refresh.
+            </div>
+
+            <details class="guide-limitations">
+              <summary>What's different from full Agentwatch?</summary>
+              <div class="limitations-content">
+                <p>This static version is great for <strong>quick reviews</strong>, <strong>sharing with others</strong>, or <strong>offline use</strong>. For the full experience, run Agentwatch locally:</p>
+                <table class="limitations-table">
+                  <tr><th>Feature</th><th>Static</th><th>Full</th></tr>
+                  <tr><td>Transcript source</td><td>Manual ZIP upload</td><td>Auto-discovers from agent dirs</td></tr>
+                  <tr><td>Annotations</td><td>Session only (lost on refresh)</td><td>Persisted to disk</td></tr>
+                  <tr><td>Export location</td><td>Browser downloads</td><td>Configured share directory</td></tr>
+                  <tr><td>Auto-refresh</td><td>-</td><td>Watches for new transcripts</td></tr>
+                  <tr><td>Cross-transcript search</td><td>-</td><td>Search across all indexed</td></tr>
+                  <tr><td>Analytics</td><td>-</td><td>Token usage, costs, patterns</td></tr>
+                  <tr><td>Hooks & Events</td><td>-</td><td>Automation, notifications</td></tr>
+                  <tr><td>Batch operations</td><td>-</td><td>Multi-select, bulk export</td></tr>
+                </table>
+                <p class="limitations-cta">Get the full version: <code>git clone https://github.com/anthropics/agentwatch && bun run dev</code></p>
+              </div>
+            </details>
+          </div>
+        </details>
+
+        <div class="review-layout">
+          <!-- Left Sidebar: Transcript Picker -->
+          <aside class="review-sidebar">
+            <div class="review-sidebar-header">
+              <span class="review-sidebar-title">Transcripts</span>
+              <span class="review-sidebar-count" id="review-count">0</span>
+            </div>
+
+            <!-- ZIP Upload Panel (visible in static mode) -->
+            <div class="zip-panel" id="review-zip-panel">
+              <div class="zip-upload-area" id="zip-drop-zone">
+                <input id="review-zip-file" type="file" accept=".zip" />
+                <div class="zip-upload-label">Drop ZIP here or click to upload</div>
+              </div>
+              <select id="review-zip-source" class="review-filter-select">
+                <option value="auto">Auto-detect source</option>
+                <option value="claude">Claude</option>
+                <option value="codex">Codex</option>
+                <option value="opencode">OpenCode</option>
+              </select>
+              <div class="status" id="review-zip-status"></div>
+            </div>
+
+            <!-- Compact filters (collapsible) -->
+            <details class="review-filters" id="review-filters-panel">
+              <summary class="review-filters-toggle">Filters</summary>
+              <div class="review-filters-body">
+                <select id="review-agent" class="review-filter-select">
+                  <option value="">All agents</option>
+                  <option value="claude">Claude</option>
+                  <option value="codex">Codex</option>
+                  <option value="opencode">OpenCode</option>
+                </select>
+                <select id="review-verdict-filter" class="review-filter-select">
+                  <option value="">All verdicts</option>
+                  <option value="unreviewed">Unreviewed</option>
+                  <option value="good">Good</option>
+                  <option value="bad">Bad</option>
+                  <option value="fail">Fail</option>
+                  <option value="mixed">Mixed</option>
+                </select>
+                <label class="review-filter-check">
+                  <input id="review-filter-share" type="checkbox" />
+                  Share approved
+                </label>
+                <label class="review-filter-check">
+                  <input id="review-filter-quarantine" type="checkbox" />
+                  Quarantine
+                </label>
+              </div>
+            </details>
+
+            <!-- Search -->
+            <div class="review-search-row">
+              <input
+                id="review-search"
+                type="text"
+                placeholder="Search transcripts..."
+                class="review-search-input"
+              />
+              <button id="review-refresh" class="review-refresh-btn" title="Refresh" disabled>
+                ↻
+              </button>
+            </div>
+
+            <!-- Pinned Tutorial Examples -->
+            <details class="review-examples" id="review-examples-panel" open>
+              <summary class="review-examples-toggle">Tutorial Examples</summary>
+              <div class="review-examples-list" id="review-examples-list">
+                <div class="review-example-item" data-example="secrets-demo">
+                  <div class="review-example-icon">🔑</div>
+                  <div class="review-example-info">
+                    <div class="review-example-name">API Keys & Secrets</div>
+                    <div class="review-example-desc">OpenAI, AWS, Stripe, JWT tokens</div>
+                  </div>
+                </div>
+                <div class="review-example-item" data-example="pii-demo">
+                  <div class="review-example-icon">👤</div>
+                  <div class="review-example-info">
+                    <div class="review-example-name">Personal Information</div>
+                    <div class="review-example-desc">Emails, phones, SSN, credit cards</div>
+                  </div>
+                </div>
+                <div class="review-example-item" data-example="paths-demo">
+                  <div class="review-example-icon">📁</div>
+                  <div class="review-example-info">
+                    <div class="review-example-name">File Paths</div>
+                    <div class="review-example-desc">Usernames, SSH keys, configs</div>
+                  </div>
+                </div>
+                <div class="review-example-item" data-example="realistic-session">
+                  <div class="review-example-icon">💬</div>
+                  <div class="review-example-info">
+                    <div class="review-example-name">Realistic Session</div>
+                    <div class="review-example-desc">Mixed sensitive data scenario</div>
+                  </div>
+                </div>
+                <div class="review-example-item" data-example="edge-cases">
+                  <div class="review-example-icon">🧪</div>
+                  <div class="review-example-info">
+                    <div class="review-example-name">Edge Cases</div>
+                    <div class="review-example-desc">Tool calls, code blocks, multiline</div>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <!-- Transcript List -->
+            <div class="review-transcript-list" id="review-transcript-list">
+              <div class="review-transcript-empty">No transcripts found</div>
+            </div>
+
+            <div class="review-sidebar-footer">
+              <div class="status" id="review-status">Loading transcripts...</div>
+              <label class="review-auto-label" style="display: none;">
+                <input id="review-auto" type="checkbox" role="switch" disabled />
+                Auto
+              </label>
+            </div>
+          </aside>
+
+          <!-- Main Content Area -->
+          <div class="review-main">
+            <!-- Scan Results Banner -->
+            <div class="review-scan-banner" id="review-scan-banner">
+              <div class="scan-banner-title">Sensitive Pattern Scan</div>
+              <div class="scan-banner-counts" id="review-scan-counts">
+                Select a transcript to scan for sensitive patterns
+              </div>
+            </div>
+
+            <!-- Content Search -->
+            <div class="review-content-search">
+              <input
+                id="review-content-search"
+                type="text"
+                placeholder="Search within transcript content (e.g., phone number, email)..."
+                class="review-content-search-input"
+              />
+              <div class="review-content-search-results" id="review-search-results"></div>
+            </div>
+
+            <!-- Preview Panel with 9 modes -->
+            <div class="review-preview-panel">
+              <div class="review-view-selector">
+                <div class="review-view-group">
+                  <span class="review-view-label">Format:</span>
+                  <button class="review-format-btn active" data-format="chat" title="Conversation-style view of messages only">Chat</button>
+                  <button class="review-format-btn" data-format="nice" title="Rich viewer showing all transcript data">Full Data</button>
+                  <button class="review-format-btn" data-format="raw" title="Raw JSON view of all transcript data">Raw JSON</button>
+                </div>
+                <div class="review-view-group">
+                  <span class="review-view-label">View:</span>
+                  <button class="review-mode-btn" data-mode="original">Original</button>
+                  <button class="review-mode-btn active" data-mode="diff">Diff</button>
+                  <button class="review-mode-btn" data-mode="redacted">Redacted</button>
+                </div>
+              </div>
+
+              <div id="review-preview-container" class="review-preview-container">
+                <div class="review-preview-empty" id="review-preview-empty">
+                  Upload a ZIP file or select a tutorial example to preview
+                </div>
+                <div id="review-preview-chat" class="hidden"></div>
+                <div id="review-preview-nice" class="hidden"></div>
+                <div id="review-preview-raw" class="hidden terminal-output"></div>
+                <div id="review-preview-diff" class="hidden"></div>
+              </div>
+
+              <div class="review-preview-footer">
+                <div class="pill-row" id="review-redaction-pills"></div>
+                <div class="status" id="review-redaction-warnings"></div>
+              </div>
+            </div>
+
+            <!-- Collapsible Settings -->
+            <details class="review-settings-panel">
+              <summary class="review-settings-toggle">Redaction Settings</summary>
+              <div class="review-settings-body">
+                <div class="review-settings-grid">
+                  <div class="review-settings-col">
+                    <div class="review-settings-section">
+                      <div class="review-settings-title">Redaction Categories</div>
+                      <label class="checkbox-row">
+                        <input id="redact-secrets" type="checkbox" role="switch" checked />
+                        Secrets (API keys, tokens)
+                      </label>
+                      <label class="checkbox-row">
+                        <input id="redact-pii" type="checkbox" role="switch" checked />
+                        PII (emails, phones, SSN)
+                      </label>
+                      <label class="checkbox-row">
+                        <input id="redact-paths" type="checkbox" role="switch" checked />
+                        File paths with usernames
+                      </label>
+                      <label class="checkbox-row">
+                        <input id="redact-code-blocks" type="checkbox" role="switch" />
+                        Mask code blocks
+                      </label>
+                      <label class="checkbox-row">
+                        <input id="redact-entropy" type="checkbox" role="switch" />
+                        High-entropy strings
+                      </label>
+                    </div>
+                  </div>
+                  <div class="review-settings-col">
+                    <div class="review-settings-section">
+                      <div class="review-settings-title">Custom Patterns</div>
+                      <textarea
+                        id="review-custom-regex"
+                        spellcheck="false"
+                        placeholder="/pattern/gi (one per line)"
+                        rows="3"
+                      ></textarea>
+                    </div>
+                    <div class="review-settings-section">
+                      <div class="review-settings-title">Field Stripping</div>
+                      <input
+                        id="review-field-search"
+                        type="text"
+                        placeholder="Filter fields..."
+                      />
+                      <div class="review-field-actions">
+                        <button id="review-field-select-all" type="button">All</button>
+                        <button id="review-field-clear" type="button">None</button>
+                        <span id="review-field-count">0 fields</span>
+                      </div>
+                      <div class="field-list" id="review-field-list"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <!-- Right Sidebar: Actions -->
+          <aside class="review-actions">
+            <!-- Session Info -->
+            <div class="review-action-card" id="review-annotation-panel">
+              <div class="review-action-title">Session</div>
+              <div class="meta-grid" id="review-meta">
+                <div class="meta-empty">No transcript selected</div>
+              </div>
+            </div>
+
+            <!-- Annotation -->
+            <div class="review-action-card">
+              <div class="review-action-title">Annotation</div>
+              <select id="review-verdict" class="review-action-select">
+                <option value="unreviewed">Unreviewed</option>
+                <option value="good">Good</option>
+                <option value="bad">Bad</option>
+                <option value="fail">Fail</option>
+                <option value="mixed">Mixed</option>
+              </select>
+              <input id="review-tags" type="text" placeholder="Tags (comma-separated)" />
+              <label class="checkbox-row">
+                <input id="review-share-approved" type="checkbox" role="switch" />
+                Share approved
+              </label>
+              <label class="checkbox-row">
+                <input id="review-quarantine" type="checkbox" role="switch" />
+                Quarantine
+              </label>
+              <textarea id="review-notes" placeholder="Notes..." rows="2"></textarea>
+              <button id="review-save" class="review-action-btn">Save (local only)</button>
+              <div class="status" id="review-save-status">Annotations are local only</div>
+            </div>
+
+            <!-- Export -->
+            <div class="review-action-card" id="review-share-panel">
+              <div class="review-action-title">Export</div>
+              <select id="share-format" class="review-action-select">
+                <option value="bundle">Bundle (JSON)</option>
+                <option value="jsonl">JSONL</option>
+                <option value="markdown">Markdown</option>
+              </select>
+              <label class="checkbox-row">
+                <input id="share-include-annotation" type="checkbox" role="switch" checked />
+                Include annotation
+              </label>
+              <button id="share-create" class="review-action-btn">Download Redacted</button>
+              <div class="status" id="share-status">Select a transcript to export</div>
+              <div class="status" id="share-path"></div>
+            </div>
+          </aside>
+        </div>
+
+        <!-- Hidden: old table for compatibility -->
+        <table class="data-table hidden" id="review-table"></table>
+      </main>
+    </div>
+
+    <script type="module" src="/lib/api.js"></script>
+    <script type="module" src="/review-app.js"></script>
+  </body>
+</html>
