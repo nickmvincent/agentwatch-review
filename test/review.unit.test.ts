@@ -4,11 +4,16 @@ import { tmpdir } from "os";
 import { join } from "path";
 import {
   redactText,
+  redactValue,
   redactTranscript,
   prepareTranscript,
   calculateEntropy,
   parseCustomRegex,
   buildEnabledCategories,
+  buildRiskCounts,
+  evaluateRisk,
+  buildRiskSummary,
+  analyzeTranscriptRisk,
   REDACTION_RULES,
   DEFAULT_PROFILES,
   ReviewVerdictSchema,
@@ -37,6 +42,7 @@ async function writeTempTranscript(lines: string[]) {
 }
 
 describe("redaction", () => {
+  // --- API Keys ---
   test("redacts OpenAI API keys", () => {
     const text = "My key is sk-1234567890abcdefghijklmnopqrstuvwxyz";
     const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
@@ -62,6 +68,98 @@ describe("redaction", () => {
     expect(result).toContain("<GITHUB_TOKEN>");
   });
 
+  test("redacts AWS access keys", () => {
+    const text = "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE";
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<AWS_ACCESS_KEY>");
+    expect(result).not.toContain("AKIAIOSFODNN7EXAMPLE");
+  });
+
+  test("redacts Slack tokens", () => {
+    const text = "SLACK_TOKEN=xoxb-123456789012-abcdefghij";
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<SLACK_TOKEN>");
+  });
+
+  test("redacts Stripe live keys", () => {
+    // Build key dynamically to avoid GitHub secret scanning (these are fake test values)
+    const text = `stripe_key: ${"sk_live"}_${"FakeTestKeyForUnitTestsX"}`;
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<STRIPE_KEY>");
+    expect(result).not.toContain("sk_live_");
+  });
+
+  test("redacts Stripe test keys", () => {
+    // Build key dynamically to avoid GitHub secret scanning (these are fake test values)
+    const text = `stripe_test: ${"sk_test"}_${"FakeTestKeyForUnitTestsX"}`;
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<STRIPE_TEST_KEY>");
+  });
+
+  // --- Database URLs ---
+  test("redacts PostgreSQL URLs", () => {
+    const text = "DATABASE_URL=postgres://user:password@localhost:5432/mydb";
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<DATABASE_URL>");
+    expect(result).not.toContain("password");
+  });
+
+  test("redacts MySQL URLs", () => {
+    const text = "mysql://admin:secret@db.example.com/production";
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<DATABASE_URL>");
+  });
+
+  test("redacts MongoDB URLs", () => {
+    const text = "mongodb+srv://user:pass@cluster.mongodb.net/test";
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<DATABASE_URL>");
+  });
+
+  test("redacts Redis URLs", () => {
+    const text = "redis://default:mypassword@redis.example.com:6379";
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<DATABASE_URL>");
+  });
+
+  // --- Private Keys and JWTs ---
+  test("redacts PEM private keys", () => {
+    const text = `-----BEGIN RSA PRIVATE KEY-----
+MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy...
+-----END RSA PRIVATE KEY-----`;
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<PRIVATE_KEY>");
+    expect(result).not.toContain("MIIEpAIBAAKCAQEA");
+  });
+
+  test("redacts JWT tokens", () => {
+    const text = "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<JWT_TOKEN>");
+    expect(result).not.toContain("eyJhbGciOiJIUzI1NiI");
+  });
+
+  // --- PII ---
   test("redacts email addresses", () => {
     const text = "Contact me at user@example.com";
     const config: RedactionConfig = { redactSecrets: false, redactPii: true, redactPaths: false };
@@ -79,6 +177,25 @@ describe("redaction", () => {
     expect(result).toContain("<PHONE>");
   });
 
+  test("redacts credit card numbers", () => {
+    const text = "Card: 4111-1111-1111-1111";
+    const config: RedactionConfig = { redactSecrets: false, redactPii: true, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<CREDIT_CARD>");
+    expect(result).not.toContain("4111");
+  });
+
+  test("redacts IP addresses", () => {
+    const text = "Server IP: 192.168.1.100";
+    const config: RedactionConfig = { redactSecrets: false, redactPii: true, redactPaths: false };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<IP_ADDRESS>");
+    expect(result).not.toContain("192.168.1.100");
+  });
+
+  // --- Paths ---
   test("redacts Unix user paths", () => {
     const text = "File is at /Users/johndoe/Documents/secret.txt";
     const config: RedactionConfig = { redactSecrets: false, redactPii: false, redactPaths: true };
@@ -86,6 +203,24 @@ describe("redaction", () => {
     const result = redactText(text, config, report);
     expect(result).toContain("<USER>");
     expect(result).not.toContain("johndoe");
+  });
+
+  test("redacts Linux home paths", () => {
+    const text = "Config at /home/developer/.config/app";
+    const config: RedactionConfig = { redactSecrets: false, redactPii: false, redactPaths: true };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<USER>");
+    expect(result).not.toContain("developer");
+  });
+
+  test("redacts Windows user paths", () => {
+    const text = "File at C:\\Users\\Administrator\\Documents\\secret.docx";
+    const config: RedactionConfig = { redactSecrets: false, redactPii: false, redactPaths: true };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("<USER>");
+    expect(result).not.toContain("Administrator");
   });
 
   test("respects disabled categories", () => {
@@ -120,6 +255,20 @@ describe("redaction", () => {
     const result = redactText(text, config, report);
     expect(result).toContain("<HIGH_ENTROPY_SECRET>");
     expect(report.counts.entropy).toBe(1);
+  });
+
+  test("masks code blocks when enabled", () => {
+    const text = "```js\nconst key = \"sk-1234567890abcdefghijklmnop\";\n```";
+    const config: RedactionConfig = {
+      redactSecrets: true,
+      redactPii: false,
+      redactPaths: false,
+      maskCodeBlocks: true
+    };
+    const report = createReport();
+    const result = redactText(text, config, report);
+    expect(result).toContain("```<REDACTED_CODE_BLOCK>```");
+    expect(report.counts.code_blocks).toBe(1);
   });
 });
 
@@ -230,6 +379,86 @@ describe("profiles", () => {
       expect(profile.config.redactSecrets).toBeDefined();
       expect(profile.config.redactPii).toBeDefined();
       expect(profile.config.redactPaths).toBeDefined();
+    }
+  });
+});
+
+describe("risk analysis", () => {
+  test("buildRiskCounts aggregates categories", () => {
+    const text = [
+      "Key sk-1234567890abcdefghijklmnop",
+      "Email user@example.com",
+      "Path /Users/jane/projects"
+    ].join("\n");
+    const counts = buildRiskCounts(text);
+    expect(counts.secrets).toBeGreaterThanOrEqual(1);
+    expect(counts.pii).toBeGreaterThanOrEqual(1);
+    expect(counts.paths).toBeGreaterThanOrEqual(1);
+  });
+
+  test("evaluateRisk returns high when secrets exceed threshold", () => {
+    const result = evaluateRisk({ secrets: 1 }, { secrets: 1, pii: 5, paths: 5 });
+    expect(result.level).toBe("high");
+    expect(result.shareCandidate).toBe(false);
+    expect(result.notes).toContain("Secrets detected");
+  });
+
+  test("buildRiskSummary respects preview line limits", async () => {
+    // Use a key without digits that look like phone numbers
+    const lines = [
+      JSON.stringify({ role: "user", content: "Key sk-abcdefghijklmnopqrstuvwxyz" }),
+      JSON.stringify({ role: "user", content: "Email user@example.com" })
+    ];
+    const { dir, filePath } = await writeTempTranscript(lines);
+    try {
+      const transcript = {
+        id: "custom:test",
+        agent: "custom",
+        path: filePath,
+        name: "transcript.jsonl",
+        projectDir: null,
+        modifiedAt: Date.now(),
+        sizeBytes: 0,
+        messageCount: null,
+        startTime: null,
+        endTime: null
+      };
+      const summary = await buildRiskSummary(transcript, { secrets: 1, pii: 1, paths: 1 }, 1);
+      expect(summary.riskCounts.secrets).toBeGreaterThanOrEqual(1);
+      expect(summary.riskCounts.pii ?? 0).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("analyzeTranscriptRisk reports parse errors", async () => {
+    const lines = [
+      "not-json",
+      JSON.stringify({ role: "assistant", content: "All good" })
+    ];
+    const { dir, filePath } = await writeTempTranscript(lines);
+    try {
+      const transcript = {
+        id: "custom:test",
+        agent: "custom",
+        path: filePath,
+        name: "transcript.jsonl",
+        projectDir: null,
+        modifiedAt: Date.now(),
+        sizeBytes: 0,
+        messageCount: null,
+        startTime: null,
+        endTime: null
+      };
+      const { detail } = await analyzeTranscriptRisk(
+        transcript,
+        { secrets: 1, pii: 1, paths: 1 },
+        10
+      );
+      expect(detail.lineCount).toBe(2);
+      expect(detail.parseErrors).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });
@@ -385,5 +614,209 @@ describe("security", () => {
     redactText(longString, config, report);
     const elapsed = Date.now() - start;
     expect(elapsed).toBeLessThan(1000);
+  });
+});
+
+// =============================================================================
+// Profile Behavior Tests - verify each profile does what it claims
+// =============================================================================
+
+describe("profile behavior", () => {
+  const testInput = [
+    "API key: sk-abcdefghijklmnopqrstuvwxyz",
+    "Email: user@example.com",
+    "Path: /Users/jane/projects"
+  ].join("\n");
+
+  test("minimal profile: only secrets redacted", () => {
+    const profile = DEFAULT_PROFILES.find(p => p.id === "minimal")!;
+    const report = createReport();
+    const result = redactText(testInput, profile.config, report);
+
+    expect(result).toContain("<OPENAI_KEY>");
+    expect(result).toContain("user@example.com"); // PII kept
+    expect(result).toContain("/Users/jane"); // Path kept
+  });
+
+  test("standard profile: secrets + PII, paths kept", () => {
+    const profile = DEFAULT_PROFILES.find(p => p.id === "standard")!;
+    const report = createReport();
+    const result = redactText(testInput, profile.config, report);
+
+    expect(result).toContain("<OPENAI_KEY>");
+    expect(result).toContain("<EMAIL>");
+    expect(result).toContain("/Users/jane"); // Path kept
+  });
+
+  test("strict profile: secrets + PII + paths", () => {
+    const profile = DEFAULT_PROFILES.find(p => p.id === "strict")!;
+    const report = createReport();
+    const result = redactText(testInput, profile.config, report);
+
+    expect(result).toContain("<OPENAI_KEY>");
+    expect(result).toContain("<EMAIL>");
+    expect(result).toContain("<USER>");
+    expect(result).not.toContain("jane");
+  });
+
+  test("paranoid profile: all + entropy detection", () => {
+    const profile = DEFAULT_PROFILES.find(p => p.id === "paranoid")!;
+    const report = createReport();
+    const inputWithEntropy = testInput + "\nToken: AbCdEfGhIjKlMnOpQrStUvWxYz";
+    const result = redactText(inputWithEntropy, profile.config, report);
+
+    expect(result).toContain("<OPENAI_KEY>");
+    expect(result).toContain("<EMAIL>");
+    expect(result).toContain("<USER>");
+    expect(profile.config.entropyDetection).toBe(true);
+  });
+});
+
+// =============================================================================
+// Nested Object Redaction - verify redactValue handles complex structures
+// =============================================================================
+
+describe("nested object redaction", () => {
+  const secretsConfig: RedactionConfig = {
+    redactSecrets: true,
+    redactPii: true,
+    redactPaths: false
+  };
+
+  test("redacts strings in nested objects", () => {
+    const report = createReport();
+    const input = {
+      level1: {
+        level2: {
+          apiKey: "sk-abcdefghijklmnopqrstuvwxyz"
+        }
+      }
+    };
+    const result = redactValue(input, secretsConfig, report) as typeof input;
+    expect(result.level1.level2.apiKey).toContain("<OPENAI_KEY>");
+  });
+
+  test("redacts strings in arrays", () => {
+    const report = createReport();
+    const input = {
+      emails: ["alice@example.com", "bob@example.com"]
+    };
+    const result = redactValue(input, secretsConfig, report) as typeof input;
+    expect(result.emails[0]).toBe("<EMAIL>");
+    expect(result.emails[1]).toBe("<EMAIL>");
+  });
+
+  test("redacts mixed nested structures", () => {
+    const report = createReport();
+    const input = {
+      user: {
+        contact: {
+          email: "user@example.com",
+          phones: ["555-123-4567"]
+        }
+      },
+      config: {
+        apiKeys: ["sk-abcdefghijklmnopqrstuvwxyz"]
+      }
+    };
+    const result = redactValue(input, secretsConfig, report) as typeof input;
+    expect(result.user.contact.email).toBe("<EMAIL>");
+    expect(result.user.contact.phones[0]).toContain("<PHONE>");
+    expect(result.config.apiKeys[0]).toContain("<OPENAI_KEY>");
+  });
+
+  test("preserves non-string values", () => {
+    const report = createReport();
+    const input = {
+      count: 42,
+      active: true,
+      ratio: 3.14,
+      empty: null
+    };
+    const result = redactValue(input, secretsConfig, report) as typeof input;
+    expect(result.count).toBe(42);
+    expect(result.active).toBe(true);
+    expect(result.ratio).toBe(3.14);
+    expect(result.empty).toBe(null);
+  });
+});
+
+// =============================================================================
+// Real-World Examples - executable documentation for common scenarios
+// =============================================================================
+
+describe("real-world examples", () => {
+  test("redacts a typical .env file content", () => {
+    // Build Stripe key dynamically to avoid GitHub secret scanning
+    const stripeKey = `${"sk_live"}_${"FakeTestKeyForUnitTestsX"}`;
+    const envContent = `
+      DATABASE_URL=postgres://admin:secretpass@db.example.com:5432/prod
+      OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz
+      STRIPE_SECRET_KEY=${stripeKey}
+      ADMIN_EMAIL=admin@company.com
+    `;
+    const config: RedactionConfig = { redactSecrets: true, redactPii: true, redactPaths: false };
+    const report = createReport();
+    const result = redactText(envContent, config, report);
+
+    expect(result).toContain("<DATABASE_URL>");
+    expect(result).toContain("<OPENAI_KEY>");
+    expect(result).toContain("<STRIPE_KEY>");
+    expect(result).toContain("<EMAIL>");
+    expect(result).not.toContain("secretpass");
+    expect(result).not.toContain("admin@company.com");
+  });
+
+  test("redacts typical Claude Code transcript entry", () => {
+    const entry = {
+      type: "assistant",
+      role: "assistant",
+      content: [
+        { type: "text", text: "I'll use your API key sk-abcdefghijklmnopqrstuvwxyz to make the request." },
+        { type: "tool_use", name: "bash", input: { command: "curl -H 'Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz'" } }
+      ],
+      cwd: "/Users/developer/myproject"
+    };
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: true };
+    const report = createReport();
+    const result = redactValue(entry, config, report) as typeof entry;
+
+    expect(JSON.stringify(result)).toContain("<OPENAI_KEY>");
+    expect(JSON.stringify(result)).toContain("<USER>");
+    expect(JSON.stringify(result)).not.toContain("developer");
+  });
+
+  test("handles multi-line log output with mixed secrets", () => {
+    const logOutput = `
+      2024-01-15 10:30:00 INFO: Starting server...
+      2024-01-15 10:30:01 DEBUG: Connecting to redis://cache:password123@redis.example.com:6379
+      2024-01-15 10:30:02 INFO: JWT issued: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U
+      2024-01-15 10:30:03 WARN: User john@company.com failed login from 192.168.1.100
+    `;
+    const config: RedactionConfig = { redactSecrets: true, redactPii: true, redactPaths: false };
+    const report = createReport();
+    const result = redactText(logOutput, config, report);
+
+    expect(result).toContain("<DATABASE_URL>");
+    expect(result).toContain("<JWT_TOKEN>");
+    expect(result).toContain("<EMAIL>");
+    expect(result).toContain("<IP_ADDRESS>");
+    // Dates should be preserved
+    expect(result).toContain("2024-01-15");
+  });
+
+  test("redacts credentials in shell command history", () => {
+    const commands = `
+      $ export AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+      $ mysql -u admin -psecret123 mydb
+      $ git clone https://oauth2:ghp_abcdefghijklmnopqrstuvwxyz123456@github.com/user/repo.git
+    `;
+    const config: RedactionConfig = { redactSecrets: true, redactPii: false, redactPaths: false };
+    const report = createReport();
+    const result = redactText(commands, config, report);
+
+    expect(result).toContain("<AWS_ACCESS_KEY>");
+    expect(result).toContain("<GITHUB_TOKEN>");
+    expect(result).not.toContain("AKIAIOSFODNN7EXAMPLE");
   });
 });

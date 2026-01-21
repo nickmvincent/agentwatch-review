@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 // Import the server app directly for testing
-import standaloneModule from "../src/standalone";
+import { createReviewApp } from "../src/standalone";
 
 const TEST_PORT = 19123;
 let server: ReturnType<typeof Bun.serve>;
@@ -19,10 +19,15 @@ async function createTestTranscript(lines: object[]) {
 }
 
 beforeAll(async () => {
-  // Create temp directory structure that mimics claude projects
+  // Create temp directory structure that mimics agent roots
   tempDir = await mkdtemp(join(tmpdir(), "agentwatch-e2e-"));
-  const claudeDir = join(tempDir, ".claude", "projects", "test-project");
+  const claudeRoot = join(tempDir, ".claude", "projects");
+  const codexRoot = join(tempDir, ".codex", "sessions");
+  const geminiRoot = join(tempDir, ".gemini", "tmp");
+  const claudeDir = join(claudeRoot, "test-project");
   await mkdir(claudeDir, { recursive: true });
+  await mkdir(codexRoot, { recursive: true });
+  await mkdir(geminiRoot, { recursive: true });
   transcriptPath = join(claudeDir, "conversation.jsonl");
 
   // Create a test transcript
@@ -32,11 +37,16 @@ beforeAll(async () => {
     { type: "user", role: "user", content: "My email is test@example.com" }
   ]);
 
-  // Start the server with the temp directory
-  server = Bun.serve({
+  const { fetch } = createReviewApp({
     port: TEST_PORT,
-    fetch: standaloneModule.fetch
+    agentPaths: {
+      claude: claudeRoot,
+      codex: codexRoot,
+      gemini: geminiRoot
+    }
   });
+
+  server = Bun.serve({ port: TEST_PORT, fetch });
 });
 
 afterAll(async () => {
@@ -71,7 +81,7 @@ describe("e2e: OpenAPI spec", () => {
 
 describe("e2e: transcripts list", () => {
   test("GET /api/transcripts returns transcript list", async () => {
-    // This endpoint scans real user directories, may take longer
+    // This endpoint scans configured directories
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30000);
 
@@ -81,16 +91,13 @@ describe("e2e: transcripts list", () => {
       });
       clearTimeout(timeout);
 
-      // Either success or 500 (if dirs don't exist)
-      expect([200, 500]).toContain(res.status);
-
+      expect(res.status).toBe(200);
       const data = await res.json();
-      if (res.status === 200) {
-        expect(data.ok).toBe(true);
-        expect(Array.isArray(data.transcripts)).toBe(true);
-        expect(data.stats).toBeDefined();
-        expect(data.paths).toBeDefined();
-      }
+      expect(data.ok).toBe(true);
+      expect(Array.isArray(data.transcripts)).toBe(true);
+      expect(data.stats).toBeDefined();
+      expect(data.paths).toBeDefined();
+      expect(data.transcripts.some((t: { path: string }) => t.path === transcriptPath)).toBe(true);
     } catch (err) {
       clearTimeout(timeout);
       // AbortError is acceptable if scan takes too long in CI
@@ -111,17 +118,11 @@ describe("e2e: transcript by path", () => {
       body: JSON.stringify({ path: transcriptPath })
     });
 
-    // May be 403 if path is outside allowed roots (expected in test env)
-    expect([200, 403]).toContain(res.status);
-
+    expect(res.status).toBe(200);
     const data = await res.json();
-    if (res.status === 200) {
-      expect(data.ok).toBe(true);
-      expect(Array.isArray(data.entries)).toBe(true);
-    } else {
-      expect(data.ok).toBe(false);
-      expect(data.error).toContain("not within allowed");
-    }
+    expect(data.ok).toBe(true);
+    expect(data.agent).toBe("claude");
+    expect(Array.isArray(data.entries)).toBe(true);
   });
 
   test("POST /api/transcripts/by-path with invalid body returns 400", async () => {
@@ -145,18 +146,14 @@ describe("e2e: review prepare", () => {
       })
     });
 
-    // May be 403 if path is outside allowed roots
-    expect([200, 403]).toContain(res.status);
-
+    expect(res.status).toBe(200);
     const data = await res.json();
-    if (res.status === 200) {
-      expect(data.ok).toBe(true);
-      expect(data.previewOriginal).toBeDefined();
-      expect(data.previewRedacted).toBeDefined();
-      expect(data.report).toBeDefined();
-      expect(data.previewRedacted).toContain("<OPENAI_KEY>");
-      expect(data.previewRedacted).toContain("<EMAIL>");
-    }
+    expect(data.ok).toBe(true);
+    expect(data.previewOriginal).toBeDefined();
+    expect(data.previewRedacted).toBeDefined();
+    expect(data.report).toBeDefined();
+    expect(data.previewRedacted).toContain("<OPENAI_KEY>");
+    expect(data.previewRedacted).toContain("<EMAIL>");
   });
 });
 
@@ -171,19 +168,16 @@ describe("e2e: review redact", () => {
       })
     });
 
-    expect([200, 403]).toContain(res.status);
-
+    expect(res.status).toBe(200);
     const data = await res.json();
-    if (res.status === 200) {
-      expect(data.ok).toBe(true);
-      expect(data.redactedContent).toBeDefined();
-      expect(data.lineCount).toBe(3);
-      expect(data.report.totalRedactions).toBeGreaterThan(0);
-      expect(data.redactedContent).toContain("<OPENAI_KEY>");
-      expect(data.redactedContent).toContain("<EMAIL>");
-      expect(data.redactedContent).not.toContain("sk-1234567890");
-      expect(data.redactedContent).not.toContain("test@example.com");
-    }
+    expect(data.ok).toBe(true);
+    expect(data.redactedContent).toBeDefined();
+    expect(data.lineCount).toBe(3);
+    expect(data.report.totalRedactions).toBeGreaterThan(0);
+    expect(data.redactedContent).toContain("<OPENAI_KEY>");
+    expect(data.redactedContent).toContain("<EMAIL>");
+    expect(data.redactedContent).not.toContain("sk-1234567890");
+    expect(data.redactedContent).not.toContain("test@example.com");
   });
 
   test("POST /api/review/redact with strip fields", async () => {
@@ -197,16 +191,14 @@ describe("e2e: review redact", () => {
       })
     });
 
-    expect([200, 403]).toContain(res.status);
+    expect(res.status).toBe(200);
 
-    if (res.status === 200) {
-      const data = await res.json();
-      expect(data.ok).toBe(true);
-      // After stripping "type" field, it shouldn't appear in output
-      const parsed = data.redactedContent.split("\n").map((l: string) => JSON.parse(l));
-      for (const entry of parsed) {
-        expect(entry.type).toBeUndefined();
-      }
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    // After stripping "type" field, it shouldn't appear in output
+    const parsed = data.redactedContent.split("\n").map((l: string) => JSON.parse(l));
+    for (const entry of parsed) {
+      expect(entry.type).toBeUndefined();
     }
   });
 });
@@ -222,16 +214,13 @@ describe("e2e: risk analysis", () => {
       })
     });
 
-    expect([200, 403]).toContain(res.status);
-
+    expect(res.status).toBe(200);
     const data = await res.json();
-    if (res.status === 200) {
-      expect(data.ok).toBe(true);
-      expect(data.summary).toBeDefined();
-      expect(data.summary.riskLevel).toMatch(/^(low|medium|high)$/);
-      expect(data.summary.riskCounts).toBeDefined();
-      expect(typeof data.summary.shareCandidate).toBe("boolean");
-    }
+    expect(data.ok).toBe(true);
+    expect(data.summary).toBeDefined();
+    expect(data.summary.riskLevel).toMatch(/^(low|medium|high)$/);
+    expect(data.summary.riskCounts).toBeDefined();
+    expect(typeof data.summary.shareCandidate).toBe("boolean");
   });
 
   test("POST /api/review/risk detects secrets", async () => {
@@ -244,13 +233,11 @@ describe("e2e: risk analysis", () => {
       })
     });
 
-    expect([200, 403]).toContain(res.status);
+    expect(res.status).toBe(200);
 
-    if (res.status === 200) {
-      const data = await res.json();
-      expect(data.summary.riskLevel).toBe("high");
-      expect(data.summary.notes).toContain("Secrets detected");
-    }
+    const data = await res.json();
+    expect(data.summary.riskLevel).toBe("high");
+    expect(data.summary.notes).toContain("Secrets detected");
   });
 });
 
@@ -265,8 +252,7 @@ describe("e2e: error handling", () => {
       })
     });
 
-    // Either 403 (path not allowed) or 500 (file not found after allow)
-    expect([403, 500]).toContain(res.status);
+    expect(res.status).toBe(403);
 
     const data = await res.json();
     expect(data.ok).toBe(false);
@@ -280,7 +266,7 @@ describe("e2e: error handling", () => {
       body: "not valid json"
     });
 
-    expect([400, 500]).toContain(res.status);
+    expect(res.status).toBe(400);
   });
 });
 

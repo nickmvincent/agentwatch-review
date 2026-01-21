@@ -21,15 +21,16 @@
     "./web": "./web/index.html"
   },
   "bin": {
-    "agentwatch-review": "./src/standalone.ts"
+    "agentwatch-review": "./dist/standalone.js"
   },
   "scripts": {
     "build": "tsc",
     "dev": "bun run src/standalone.ts",
-    "start": "bun run src/standalone.ts",
+    "start": "bun run dist/standalone.js",
     "test": "bun test",
     "test:unit": "bun test test/review.unit.test.ts",
     "test:e2e": "bun test test/standalone.e2e.test.ts",
+    "test:coverage": "bun test --coverage --coverage-reporter=text,lcov",
     "benchmark": "bun run test/benchmark.ts",
     "prepublishOnly": "npm run build",
     "typecheck": "tsc --noEmit"
@@ -48,7 +49,13 @@
     "dist",
     "src",
     "web",
-    "README.md"
+    "README.md",
+    "SPEC.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "SECURITY.md"
   ],
   "keywords": [
     "transcript",

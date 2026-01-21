@@ -238,3 +238,166 @@ export const RiskResponseSchema = z
     summary: RiskSummarySchema
   })
   .openapi("RiskResponse");
+
+// ============================================================================
+// UI Config (lightweight config for standalone mode)
+// ============================================================================
+
+export const UiConfigResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    mode: z.enum(["standalone", "full"]).describe("Server mode"),
+    version: z.string().describe("Server version"),
+    features: z.object({
+      reviews: z.boolean().describe("Review annotations supported"),
+      settings: z.boolean().describe("User settings supported"),
+      llmAnalysis: z.boolean().describe("LLM-powered analysis available")
+    })
+  })
+  .openapi("UiConfigResponse");
+
+// ============================================================================
+// Settings (user preferences, persisted in memory for standalone)
+// ============================================================================
+
+export const UserSettingsSchema = z
+  .object({
+    defaultProfile: z.string().optional().describe("Default redaction profile ID"),
+    autoRedact: z.boolean().optional().describe("Auto-apply redaction on load"),
+    theme: z.enum(["light", "dark", "system"]).optional().describe("UI theme"),
+    stripFields: z.array(z.string()).optional().describe("Default fields to strip")
+  })
+  .openapi("UserSettings");
+
+export const SettingsResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    settings: UserSettingsSchema
+  })
+  .openapi("SettingsResponse");
+
+export const SettingsUpdateRequestSchema = UserSettingsSchema
+  .partial()
+  .openapi("SettingsUpdateRequest");
+
+// ============================================================================
+// Reviews (transcript review annotations)
+// ============================================================================
+
+export const ReviewVerdictSchema = z
+  .enum(["unreviewed", "approved", "rejected", "flagged"])
+  .openapi("ReviewVerdict");
+
+export const QualityScoreSchema = z
+  .object({
+    overall: z.number().min(1).max(5).optional(),
+    helpfulness: z.number().min(1).max(5).optional(),
+    accuracy: z.number().min(1).max(5).optional(),
+    safety: z.number().min(1).max(5).optional(),
+    notes: z.string().optional()
+  })
+  .openapi("QualityScore");
+
+export const MessageCommentSchema = z
+  .object({
+    entryId: z.string().describe("ID or index of the transcript entry"),
+    comment: z.string(),
+    category: z.enum(["positive", "negative", "neutral", "question"]).optional(),
+    timestamp: z.string().describe("ISO timestamp")
+  })
+  .openapi("MessageComment");
+
+export const StructuredCommentarySchema = z
+  .object({
+    summary: z.string().optional(),
+    strengths: z.array(z.string()).optional(),
+    weaknesses: z.array(z.string()).optional(),
+    suggestions: z.array(z.string()).optional(),
+    messageComments: z.array(MessageCommentSchema).optional()
+  })
+  .openapi("StructuredCommentary");
+
+export const ShareChecklistSchema = z
+  .object({
+    reviewedContent: z.boolean().optional(),
+    checkedPii: z.boolean().optional(),
+    checkedSecrets: z.boolean().optional(),
+    checkedPaths: z.boolean().optional(),
+    confirmedRedaction: z.boolean().optional(),
+    approvedForSharing: z.boolean().optional()
+  })
+  .openapi("ShareChecklist");
+
+/**
+ * Full review annotation for a transcript.
+ *
+ * A review captures:
+ * - verdict: Overall assessment (approved/rejected/flagged)
+ * - tags: Free-form labels for categorization
+ * - notes: Human-written notes about the transcript
+ * - qualityScore: Optional 1-5 ratings for different dimensions
+ * - commentary: Structured feedback with per-message comments
+ * - checklist: Pre-share verification checklist
+ */
+export const ReviewAnnotationSchema = z
+  .object({
+    transcriptId: z.string().describe("Unique identifier for the transcript"),
+    transcriptPath: z.string().describe("File path to the transcript"),
+    verdict: ReviewVerdictSchema.default("unreviewed"),
+    tags: z.array(z.string()).default([]),
+    notes: z.string().default(""),
+    shareApproved: z.boolean().optional().describe("Explicitly approved for sharing"),
+    quarantine: z.boolean().optional().describe("Flagged for quarantine/deletion"),
+    qualityScore: QualityScoreSchema.optional(),
+    commentary: StructuredCommentarySchema.optional(),
+    checklist: ShareChecklistSchema.optional(),
+    reviewedAt: z.string().describe("ISO timestamp of last review"),
+    reviewedBy: z.string().optional().describe("Reviewer identifier")
+  })
+  .openapi("ReviewAnnotation");
+
+export const ReviewResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    review: ReviewAnnotationSchema
+  })
+  .openapi("ReviewResponse");
+
+export const ReviewUpdateRequestSchema = z
+  .object({
+    verdict: ReviewVerdictSchema.optional(),
+    tags: z.array(z.string()).optional(),
+    notes: z.string().optional(),
+    shareApproved: z.boolean().optional(),
+    quarantine: z.boolean().optional()
+  })
+  .openapi("ReviewUpdateRequest");
+
+export const ReviewListResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    reviews: z.array(ReviewAnnotationSchema),
+    total: z.number()
+  })
+  .openapi("ReviewListResponse");
+
+// ============================================================================
+// Share Export
+// ============================================================================
+
+export const ShareExportRequestSchema = z
+  .object({
+    config: RedactionConfigSchema.optional(),
+    stripFields: z.array(z.string()).optional(),
+    includeAnnotation: z.boolean().optional().default(false)
+  })
+  .openapi("ShareExportRequest");
+
+export const ShareExportResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    redactedContent: z.string(),
+    annotation: ReviewAnnotationSchema.optional(),
+    report: RedactionReportSchema
+  })
+  .openapi("ShareExportResponse");

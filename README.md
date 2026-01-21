@@ -12,11 +12,22 @@ Review, redact, and analyze AI agent transcripts for safe sharing.
 
 ## Installation
 
+**From source** (recommended for now):
+
+See [Setup (From Source)](#setup-from-source) below.
+
+**From npm** (coming soon):
+
 ```bash
 bun add @agentwatch/review
 # or
 npm install @agentwatch/review
 ```
+
+## Requirements
+
+- Library API: Node >= 18
+- Standalone server/CLI: Bun >= 1.0 (uses `Bun.serve`)
 
 ## Quick Start
 
@@ -76,11 +87,14 @@ const risk = evaluateRisk(counts, { secrets: 1, pii: 3, paths: 5 });
 Run the review server to browse and redact transcripts locally:
 
 ```bash
-# Start the server
+# Start the server from a clone
 bun run dev
 
 # Or with custom paths
 bun run src/standalone.ts --port 9000 --claude ~/.claude/projects
+
+# From the published package (requires Bun on PATH)
+agentwatch-review --port 9000
 ```
 
 Then open http://localhost:8800 in your browser.
@@ -90,6 +104,8 @@ Then open http://localhost:8800 in your browser.
 - `--cors <origins>` - Comma-separated CORS allowlist
 - `--cors-any` - Allow any CORS origin (**unsafe, dev-only**)
 - `--allow-any-path` - Allow reading any local path (**unsafe**)
+
+For real-world usage patterns and edge cases, read `test/review.unit.test.ts` and `test/standalone.e2e.test.ts`.
 
 ## Redaction Rules
 
@@ -212,6 +228,40 @@ The package includes a browser-based review interface at `web/index.html`. Featu
 - Preview original vs redacted content side-by-side
 - Configure redaction settings interactively
 - Export redacted transcripts
+
+## Setup (From Source)
+
+This package depends on `@agentwatch/parsing`. Clone both repos as siblings:
+
+```bash
+# Clone both repos side by side
+git clone https://github.com/nmvg/agentwatch-parsing.git
+git clone https://github.com/nmvg/agentwatch-review.git
+
+# Install and build parsing first
+cd agentwatch-parsing
+bun install
+bun run build
+
+# Then install and build review
+cd ../agentwatch-review
+bun install
+bun run build
+
+# Run the server
+bun run start
+```
+
+For local development, use `bun run dev`.
+
+## Tests and Coverage
+
+```bash
+bun test
+bun test --coverage --coverage-reporter=text,lcov
+```
+
+Coverage reports are written to `coverage/` (lcov output at `coverage/lcov.info`).
 
 ## Dependencies
 
