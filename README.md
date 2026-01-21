@@ -2,6 +2,21 @@
 
 Review, redact, and analyze AI agent transcripts for safe sharing.
 
+## Status
+
+**Version**: 0.1.0 (early development)
+
+**Users**: 1 (the author)
+
+**Testing**:
+- Unit tests: ~800 lines covering redaction rules, risk analysis, and core APIs
+- E2E tests: Standalone server API tests + Playwright tests for the web UI
+- Manual testing still needed for: interactive redaction workflows, edge cases with unusual transcript formats
+
+**What works well**: Redaction patterns, risk scoring, standalone server, basic web UI for browsing transcripts
+
+**Known gaps**: Not yet published to npm, web UI polish, documentation for advanced use cases
+
 ## Features
 
 - **Redaction**: Remove secrets (API keys, tokens), PII (emails, phone numbers, SSN), and user paths
