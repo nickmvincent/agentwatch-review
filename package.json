@@ -30,6 +30,8 @@
     "test": "bun test",
     "test:unit": "bun test test/review.unit.test.ts",
     "test:e2e": "bun test test/standalone.e2e.test.ts",
+    "test:e2e:ui": "bunx playwright test",
+    "test:all": "bun test && bunx playwright test",
     "test:coverage": "bun test --coverage --coverage-reporter=text,lcov",
     "benchmark": "bun run test/benchmark.ts",
     "prepublishOnly": "npm run build",
@@ -42,6 +44,7 @@
     "zod": "^3.22.4"
   },
   "devDependencies": {
+    "@playwright/test": "^1.57.0",
     "@types/bun": "latest",
     "typescript": "^5.0.0"
   },

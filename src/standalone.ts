@@ -1250,5 +1250,6 @@ if (import.meta.main) {
 
 export default {
   port,
-  fetch
+  fetch,
+  idleTimeout: 60 // Allow up to 60 seconds for slow filesystem scans
 };
